@@ -26,9 +26,17 @@ class Store:
                     for name, rows in SEED_ROWS.items()
                 ],
             )
+            self.ensure_extra_schema(db)
 
     def connect(self):
-        return sqlite3.connect(self.path, timeout=10)
+        db = sqlite3.connect(self.path, timeout=10)
+        db.row_factory = sqlite3.Row
+        return db
+
+    def ensure_extra_schema(self, db):
+        """创建救护时间线相关的关系表（与 modules 文档表共存）。"""
+        from app.rescue.repository import ensure_rescue_schema
+        ensure_rescue_schema(db)
 
     @contextmanager
     def edit(self, module):
@@ -89,6 +97,35 @@ class Store:
         ]:
             cards.append({"label": label, "value": sum(row[field] for row in modules)})
         return {"cards": cards, "modules": modules}
+
+    # ----- 救护时间线关系表辅助 -----
+    def active_conn(self):
+        """当前处于 edit 事务时返回事务连接，否则新建连接（调用方负责关闭）。"""
+        active = self.active.get()
+        if active:
+            return active[0], False
+        db = self.connect()
+        self.ensure_extra_schema(db)
+        return db, True
+
+    def db_query(self, sql, params=()):
+        db, owned = self.active_conn()
+        try:
+            return [dict(row) for row in db.execute(sql, params).fetchall()]
+        finally:
+            if owned:
+                db.close()
+
+    def db_execute(self, sql, params=()):
+        db, owned = self.active_conn()
+        try:
+            cur = db.execute(sql, params)
+            if owned:
+                db.commit()
+            return cur.lastrowid, cur.rowcount
+        finally:
+            if owned:
+                db.close()
 
 
 store = Store()
